@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CIN format checker</title>
+<meta name="claude:search" content="Paste a list of Indian CINs and LLPINs, one per line, and check the format of each. Every entry gets its own result with the reasons for any failure. A white and purple company number validator.">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header><b>CIN checker</b></header>
+<main>
+<h1>Check company numbers, <span>in bulk.</span></h1>
+<p class="mute">Format check only. It does not confirm that a company or LLP exists.</p>
+<label for="input">One CIN or LLPIN per line</label>
+<textarea id="input" rows="8" spellcheck="false" placeholder="L17110MH1973PLC019786&#10;AAA-1234"></textarea>
+<button id="check" type="button">Check</button>
+<p id="summary" role="status"></p>
+<ol id="results"></ol>
+</main>
+<script src="checker.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

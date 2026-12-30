@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CIN format checker</title>
+<meta name="claude:search" content="Paste a list of Indian CINs and LLPINs, one per line, and check the format of each. Every entry gets its own result with the reasons for any failure. A white and purple company number validator.">
+<style>
+:root{--accent:#8e469f;--tint:#f7f0f9;--ink:#1b2236;--mute:#5a6072;--line:#e4dfe8;--bad:#b3261e;--warn:#8a5a00;--ok:#1d6b45;color-scheme:light}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+header{border-bottom:1px solid var(--line);padding:14px 16px}
+header b{color:var(--accent);letter-spacing:.02em}
+main{max-width:720px;margin:0 auto;padding:32px 16px 64px}
+h1{font-size:clamp(28px,6vw,40px);line-height:1.15;margin:0 0 10px;letter-spacing:-.02em}
+h1 span{color:var(--accent)}
+.mute{color:var(--mute);margin:0 0 24px}
+label{display:block;font-weight:600;margin-bottom:6px}
+textarea{width:100%;min-height:180px;padding:12px;border:1px solid var(--line);border-radius:8px;font:15px/1.7 ui-monospace,Menlo,Consolas,monospace;color:var(--ink);background:#fff;resize:vertical}
+textarea:focus,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button{margin-top:12px;background:var(--accent);color:#fff;border:0;border-radius:8px;padding:11px 28px;font:600 16px system-ui,sans-serif;cursor:pointer}
+.ok{--c:var(--ok);--bg:#eef8f1}.check{--c:var(--warn);--bg:#fdf6e3}.invalid{--c:var(--bad);--bg:#fdf0ee}
+#summary{display:flex;flex-wrap:wrap;gap:8px;font-weight:600;margin:20px 0 12px}
+#summary:empty{display:none}
+#summary span{padding:5px 12px;border-radius:99px;border:1px solid var(--c,var(--line));color:var(--c,var(--ink));background:var(--bg,#fff)}
+#results{list-style:none;margin:0;padding:0}
+#results>li{background:var(--bg);border:1px solid var(--c);border-left-width:6px;border-radius:8px;padding:12px 14px;margin-bottom:10px;overflow-wrap:anywhere}
+#results strong{display:block;color:var(--c)}
+#results code{font:16px ui-monospace,Menlo,Consolas,monospace}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px 16px;margin:10px 0 0}
+dt{font-size:12px;color:var(--mute)}
+dd{margin:0;font-weight:600}
+#results ul{margin:8px 0 0;padding-left:18px;font-size:14px}
+#summary .total{flex-basis:100%;border:0;padding:0}
+</style>
+</head>
+<body>
+<header><b>CIN checker</b></header>
+<main>
+<h1>Check company numbers, <span>in bulk.</span></h1>
+<p class="mute">Format check only. It does not confirm that a company or LLP exists.</p>
+<label for="input">One CIN or LLPIN per line</label>
+<textarea id="input" rows="8" spellcheck="false" placeholder="L17110MH1973PLC019786&#10;AAA-1234"></textarea>
+<button id="check" type="button">Check</button>
+<p id="summary" role="status"></p>
+<ol id="results"></ol>
+</main>
+<script>
+// Rules only. Nothing here touches the page.
+const STATES = {AN:"Andaman and Nicobar",AP:"Andhra Pradesh",AR:"Arunachal Pradesh",AS:"Assam",BR:"Bihar",CH:"Chandigarh",CT:"Chhattisgarh",DD:"Daman and Diu",DL:"Delhi",DN:"Dadra and Nagar Haveli",GA:"Goa",GJ:"Gujarat",HP:"Himachal Pradesh",HR:"Haryana",JH:"Jharkhand",JK:"Jammu and Kashmir",KA:"Karnataka",KL:"Kerala",LD:"Lakshadweep",LH:"Ladakh",MH:"Maharashtra",ML:"Meghalaya",MN:"Manipur",MP:"Madhya Pradesh",MZ:"Mizoram",NL:"Nagaland",OD:"Odisha",OR:"Odisha",PB:"Punjab",PY:"Puducherry",RJ:"Rajasthan",SK:"Sikkim",TG:"Telangana",TS:"Telangana",TN:"Tamil Nadu",TR:"Tripura",UP:"Uttar Pradesh",UR:"Uttarakhand",UT:"Uttarakhand",WB:"West Bengal",PN:"Maharashtra (RoC Pune)",TZ:"Tamil Nadu (RoC Coimbatore)",DC:"Delhi (RoC Delhi-II)",MR:"Maharashtra (RoC Mumbai-II)",ME:"Maharashtra (RoC Nagpur)",UW:"Uttar Pradesh",WR:"West Bengal (RoC Kolkata-II)"};
+const TYPES = {PLC:"Public limited company",PTC:"Private limited company",OPC:"One Person Company",NPL:"Not-for-profit (Section 8) company",GOI:"Union government company",SGC:"State government company",FTC:"Subsidiary of a foreign company",FLC:"Financial lease company",GAP:"Guarantee company (public)",GAT:"Guarantee company (private)",ULL:"Unlimited company (public)",ULT:"Unlimited company (private)"};
+
+// Spaces, dots, every kind of dash and invisible characters
+const JUNK = /[\s.\-\u2010-\u2015\u2212\p{Cf}]/gu; // \p{Cf} = invisible format characters
+
+// a CIN typed in blocks, such as "U72200 DL2015 PTC123456"
+const SPACED = /\b[LU] ?\d{5} ?[A-Z]{2} ?\d{4} ?[A-Z]{3} ?\d{6}\b/gi;
+const LLPIN_WORD = /^[a-z]{3}[-\u2010-\u2015\u2212]?\d{4}$/i;
+const looksLikeNumber = w => LLPIN_WORD.test(w) || (w.length >= 7 && /\d/.test(w) && /\p{L}/u.test(w));
+
+// numbers typed with nothing between them
+const CIN_SHAPE = /[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}/gi;
+function unglue(chunk) {
+  const long = t => t.replace(JUNK, "").length >= 7; // a shorter leftover is a typo, not a second number
+  return chunk
+    .replace(CIN_SHAPE, (m, at, all) => {
+      const before = all.slice(0, at).split(/\s/).pop(), after = all.slice(at + m.length).split(/\s/)[0];
+      return (long(before) ? " " : "") + m + (long(after) ? " " : "");
+    })
+    .replace(/(?<![\p{L}\d])(\p{L}{3}-?\d{4})(?=\p{L}{3}-?\d{4})/gu, "$1 ");
+}
+
+// One chunk of text -> the numbers in it, plus any words that were left out
+function findNumbers(text) {
+  const chunk = unglue(text), glued = chunk !== text;
+  const whole = chunk.replace(JUNK, "");
+  if (/^([LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}|[A-Z]{3}\d{4})$/i.test(whole)) return [{raw: chunk, ignored: ""}];
+  const words = chunk.replace(SPACED, m => m.replace(/ /g, "")).split(/[\s\/&():|]+/).filter(Boolean);
+  const found = words.filter(looksLikeNumber);
+  if (!found.length) return [{raw: chunk, ignored: ""}];
+  const ignored = words.filter(w => !looksLikeNumber(w)).join(" ");
+  return found.map(raw => ({raw, ignored, glued}));
+}
+
+function splitInput(text) {
+  return text.split(/[\n,;\t]+/).map(c => c.trim()).filter(Boolean).flatMap(findNumbers);
+}
+
+function checkLLPIN(raw, v) {
+  const r = {input: raw, kind: "LLP", errors: [], warnings: [], notes: [],
+    details: {Listed: "Not applicable", State: "Not in an LLPIN", Year: "Not in an LLPIN", Type: "Limited Liability Partnership"}};
+  const formatted = v.slice(0, 3) + "-" + v.slice(3);
+  const typed = raw.trim().toUpperCase();
+  if (!/[\-\u2010-\u2015\u2212]/.test(typed)) r.warnings.push("Hyphen missing. The usual form is " + formatted + ".");
+  else if (typed !== formatted) r.notes.push("Read as " + formatted + ".");
+  if (v.slice(3) === "0000") r.warnings.push("The serial number is 0000.");
+  return r;
+}
+
+// swap look-alikes by position; offer the result only if it then passes every check
+function suggestCIN(v, thisYear) {
+  const digit = i => (i >= 1 && i <= 5) || (i >= 8 && i <= 11) || i >= 15;
+  const fixed = [...v].map((c, i) => (digit(i) ? {O: "0", I: "1"}[c] : i && {0: "O", 1: "I"}[c]) || c).join("");
+  return fixed !== v && checkCIN(fixed, fixed, thisYear).errors.length === 0 ? fixed : null;
+}
+
+function checkCIN(raw, v, thisYear) {
+  const r = {input: raw, kind: "Company", errors: [], warnings: [], notes: [], details: {}};
+  if (v !== raw.trim()) r.notes.push("Read as " + v + ".");
+  if (/[^A-Z0-9]/.test(v)) r.errors.push("Only letters and digits are allowed.");
+  if (v.length !== 21) {
+    r.errors.push("A CIN has 21 characters; this has " + v.length + ".");
+    return r;
+  }
+  const listing = v[0], industry = v.slice(1, 6), state = v.slice(6, 8),
+        year = v.slice(8, 12), type = v.slice(12, 15), serial = v.slice(15);
+  if (!/^[LU]$/.test(listing)) r.errors.push('Position 1 must be L or U, found "' + listing + '".');
+  if (!/^\d{5}$/.test(industry)) r.errors.push('Positions 2-6 (industry code) must be digits, found "' + industry + '".');
+  if (!STATES[state]) r.errors.push('Positions 7-8: "' + state + '" is not a known state code.');
+  if (!/^\d{4}$/.test(year)) r.errors.push('Positions 9-12 (year) must be digits, found "' + year + '".');
+  else if (+year < 1850 || +year > thisYear) r.errors.push("Positions 9-12: " + year + " is not a possible year of incorporation.");
+  if (!TYPES[type]) r.errors.push('Positions 13-15: "' + type + '" is not a known company type.');
+  if (!/^\d{6}$/.test(serial)) r.errors.push('Positions 16-21 (registration number) must be digits, found "' + serial + '".');
+  else if (serial === "000000") r.warnings.push("The registration number is all zeros.");
+  if (listing === "L" && ["PTC", "OPC", "ULT", "GAT"].includes(type)) r.warnings.push("Marked listed, but " + type + " is a private type.");
+  const fix = r.errors.length && suggestCIN(v, thisYear);
+  if (fix) r.errors.push("Did you mean " + fix + "? Check the source document.");
+  r.details = {Listed: {L: "Listed", U: "Unlisted"}[listing], State: STATES[state], Year: /^\d{4}$/.test(year) ? year : undefined, Type: TYPES[type]};
+  return r;
+}
+
+function checkOne(raw, thisYear = new Date().getFullYear()) {
+  // capitalise a-z only: toUpperCase() alone turns some foreign letters into S or I
+  const v = raw.replace(/[a-z]/g, c => c.toUpperCase()).replace(JUNK, "");
+  let r;
+  if (v.length > 40) return {input: raw.slice(0, 40) + "…", kind: "Unknown", status: "Invalid", errors: ["Too long to be a CIN or LLPIN (" + v.length + " characters)."], warnings: [], notes: [], details: {}};
+  if (/^[A-Z]{3}\d{4}$/.test(v)) r = checkLLPIN(raw, v);
+  else if (/^F\d{5}$/.test(v)) r = {input: raw, kind: "Unknown", errors: ["This looks like a foreign company number (FCRN), not a CIN or LLPIN."], warnings: [], notes: [], details: {}};
+  else if (v.length >= 15 || /^[LU]\d{5}/.test(v)) r = checkCIN(raw, v, thisYear);
+  else {
+    r = {input: raw, kind: "Unknown", errors: ["Not a CIN (21 characters) or an LLPIN (like AAA-1234)."], warnings: [], notes: [], details: {}};
+    // letter O or I typed for a digit in an LLPIN
+    const fixed = v.slice(3).replace(/O/g, "0").replace(/I/g, "1");
+    if (/^[A-Z]{3}[0-9OI]{4}$/.test(v)) r.errors.push("Did you mean " + v.slice(0, 3) + "-" + fixed + "? Check the source document.");
+  }
+  [...v].forEach((c, i) => {
+    if (c.charCodeAt(0) > 127) r.errors.push("Character " + (i + 1) + ' ("' + c + '", U+' + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0") + ") is not an English letter or digit.");
+  });
+  r.status = r.errors.length ? "Invalid" : r.warnings.length ? "Check" : "Format OK";
+  return r;
+}
+
+function checkAll(text) {
+  return splitInput(text).map(({raw, ignored, glued}) => {
+    const r = checkOne(raw);
+    if (glued) {
+      r.warnings.push("Typed with no space or new line next to another number. Check where one ends and the next begins.");
+      if (r.status === "Format OK") r.status = "Check";
+    }
+    if (ignored) r.notes.push("Other text on this line was not checked: " + ignored.slice(0, 80));
+    return r;
+  });
+}
+
+if (typeof module !== "undefined") module.exports = {splitInput, checkOne, checkAll};
+</script>
+<script>
+// Page only: read the box, call checkAll, list the results.
+const $ = id => document.getElementById(id);
+
+function line(parent, tag, text) {
+  const e = document.createElement(tag);
+  e.textContent = text; // textContent so pasted text never runs as HTML
+  parent.append(e);
+  return e;
+}
+
+// status from checker.js -> [css class, label]
+const VIEW = {"Format OK": ["ok", "Valid format"], Check: ["check", "Valid format, please review"], Invalid: ["invalid", "Invalid"]};
+
+function showCounts(results) {
+  const box = $("summary");
+  box.textContent = "";
+  if (!results.length) { box.textContent = "Paste at least one CIN or LLPIN."; return; }
+  const count = status => results.filter(r => r.status === status).length;
+  line(box, "span", results.length + " checked").className = "total";
+  line(box, "span", count("Format OK") + " valid").className = "ok";
+  line(box, "span", count("Invalid") + " invalid").className = "invalid";
+  line(box, "span", count("Check") + " need review").className = "check"; // shown even when 0
+}
+
+$("check").addEventListener("click", () => {
+  const results = checkAll($("input").value);
+  $("results").textContent = "";
+  showCounts(results);
+  for (const r of results) {
+    const [cls, label] = VIEW[r.status];
+    const item = line($("results"), "li", "");
+    item.className = cls;
+    line(item, "strong", label);
+    line(item, "code", r.input);
+    if (r.status !== "Invalid") {
+      const table = line(item, "dl", "");
+      const d = r.details;
+      [["Entity", r.kind], ["Listing", d.Listed], ["State", d.State], ["Incorporated", d.Year], ["Type", d.Type]].forEach(([k, v]) => {
+        const pair = line(table, "div", "");
+        line(pair, "dt", k);
+        line(pair, "dd", v);
+      });
+    }
+    const messages = [...r.errors, ...r.warnings, ...r.notes];
+    if (messages.length) {
+      const list = line(item, "ul", "");
+      messages.forEach(m => line(list, "li", m));
+    }
+  }
+});
+</script>
+</body>
+</html>
